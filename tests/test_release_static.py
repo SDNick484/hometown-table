@@ -183,5 +183,5 @@ def test_cron_jobs_run_current_when_there_is_one(tmp_path, job, command):
 def test_ci_runs_the_rehearsal_as_release():
     job = read(".github", "workflows", "ci.yml").split("\n  release:\n", 1)[1].split("\n\n", 1)[0]
     assert "name:" not in job.split("steps:")[0], "the check's name is the job id, which the host's registry lists in checks="
-    assert "sh /src/deploy/rehearse.sh" in job and "fetch-depth: 2" in job
+    assert "sh /src/deploy/rehearse.sh" in job and "fetch-depth: 0" in job
     assert re.search(r"^HA_DEPLOY_SHA=[0-9a-f]{40}$", read("deploy", "rehearse.sh"), re.M)
