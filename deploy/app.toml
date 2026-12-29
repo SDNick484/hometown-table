@@ -1,0 +1,26 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the health URL and the
+# pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "hometown"
+# The app only. hometown-mcp has its own user, venv, and config, and a manifest has one service_user, so it stays with
+# the installer. It runs mcp_http.py from /opt/hometown/current, and OpenRC restarts it with the app.
+services = ["hometown"]
+# The installer's `apk add` without py3-virtualenv, which only the hometown-mcp venv needs
+# (tests/test_release_static.py compares them).
+apk_packages = ["python3", "py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "sqlite", "tzdata"]
+# hometown.db, and nothing large that could be made again: so no snapshot_exclude.
+data_dirs = ["/var/lib/hometown"]
+build = ["sh", "deploy/build.sh"]
+# A restart answers /healthz in about 2 s in the rehearsal; the rest is margin for a busy host.
+health_timeout_s = 60
+# Changes to these alone don't change what a release runs. ops/ is the installer's: its cron jobs are copies in
+# /etc/periodic. requirements.txt documents the Alpine packages above; nothing installs from it on the host.
+ignore_paths = [".env.example", ".github", ".gitignore", "CLAUDE.md", "LICENSE", "README.md", "deploy/deploy.env.example", "deploy/rehearse.sh", "docs", "installer", "ops", "pytest.ini", "requirements-dev.txt", "requirements.txt", "ruff.toml", "tests"]
+
+# No migrate: the app migrates its own schema when it starts (init_db in app.py). No [[cron]]: a manifest job runs as
+# the service user, and all four of ours need root. The backup writes root-only copies, and sync, tidy, and scan read
+# /etc/conf.d/hometown, which only root can.
+[init_scripts]
+hometown = "deploy/hometown.initd"

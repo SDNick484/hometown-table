@@ -1,4 +1,6 @@
 """/healthz and health.problems (spec §12)."""
+import pytest
+
 import health
 import settings
 
@@ -9,12 +11,12 @@ def add_run(con, started, finished=None, error=None):
 
 def test_healthz_ok_without_key_and_503_after_a_failed_scan(client, con, monkeypatch):
     r = client.get("/healthz")
-    assert r.status_code == 200 and r.get_json() == {"ok": True}
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "status": "ok"}
     add_run(con, 100, 200, error="Google answered 500")
     assert client.get("/healthz").status_code == 200                 # no key: scanning is off, nothing to report
     monkeypatch.setattr(settings, "GOOGLE_PLACES_KEY", "test-google-key")
     r = client.get("/healthz")
-    assert r.status_code == 503 and r.get_json() == {"ok": False, "problems": ["last scan failed"]}
+    assert r.status_code == 503 and r.get_json() == {"ok": False, "status": "degraded", "problems": ["last scan failed"]}
 
 
 def test_scan_age(con, clock, monkeypatch):
@@ -33,3 +35,42 @@ def test_scan_age(con, clock, monkeypatch):
 
 def test_healthz_needs_no_sign_in(client):
     assert client.get("/healthz").status_code == 200
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+def commit_file(tmp_path, monkeypatch):
+    path = tmp_path / "COMMIT"
+    monkeypatch.setattr(health, "COMMIT_FILE", str(path))
+    return path
+
+
+def test_healthz_reports_the_commit_and_reads_it_on_every_request(client, commit_file):
+    assert client.get("/healthz").get_json() == {"ok": True, "status": "ok"}          # no COMMIT file
+    commit_file.write_text(f"{SHA}\nexample/hometown-table\n")
+    assert client.get("/healthz").get_json() == {"ok": True, "status": "ok", "commit": SHA}
+    commit_file.write_text("f" * 40)
+    assert client.get("/healthz").get_json()["commit"] == "f" * 40
+    commit_file.unlink()
+    assert "commit" not in client.get("/healthz").get_json()
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"\n" + SHA.encode(), SHA[:39].encode(), SHA.encode() + b"0\n", SHA.upper().encode(), b" " + SHA.encode(),
+    SHA.encode() + b"\r\n", b"main\n", "é".encode() * 20, b"\xff" * 40,
+])
+def test_healthz_leaves_out_a_malformed_commit(client, commit_file, body):
+    commit_file.write_bytes(body)
+    r = client.get("/healthz")
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "status": "ok"}
+
+
+def test_a_503_names_the_commit_too(client, con, commit_file, monkeypatch):
+    commit_file.write_text(f"{SHA}\nexample/hometown-table\n")
+    monkeypatch.setattr(settings, "GOOGLE_PLACES_KEY", "test-google-key")
+    add_run(con, 100, 200, error="Google answered 500")
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.get_json() == {"ok": False, "status": "degraded", "problems": ["last scan failed"], "commit": SHA}

@@ -81,15 +81,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # ubuntu-latest ships shellcheck. installer/*.sh arrive with Task 14 and ops/* with Tasks 7, 9 and 14.
-      - name: shellcheck -s sh installer/*.sh ops/*
+      - name: shellcheck -s sh installer/*.sh installer/init-* ops/* deploy/*.sh deploy/*.initd
         run: |
           shopt -s nullglob
-          files=(installer/*.sh ops/*)
+          files=(installer/*.sh installer/init-* ops/* deploy/*.sh deploy/*.initd)
           if [ ${#files[@]} -eq 0 ]; then echo "no shell scripts yet"; else shellcheck --version && shellcheck -s sh "${files[@]}"; fi
       - name: sh installer/build.sh && sh -n dist/setup-hometown.sh
         run: |
           if [ -f installer/build.sh ]; then sh installer/build.sh && sh -n dist/setup-hometown.sh
           else echo "no installer/build.sh yet (Task 14)"; fi
+
+  # ha-deploy's release mode, rehearsed with the real deployer: install, adopt, deploy, and roll back. The deploy host's
+  # registry names this job in checks=, so it keeps this short name. alpine:3.24 is the host's release.
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the rehearsal installs the commit before this one first, and the deployer cannot fetch from a shallow clone
+      - run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
 
   ui:
     name: UI smoke (Playwright, Chromium, 412 px)

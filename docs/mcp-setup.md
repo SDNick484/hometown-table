@@ -69,6 +69,11 @@ wget -qO- http://127.0.0.1:8783/healthz        # {"status": "ok"} while the app 
 tail /var/log/hometown-mcp.log
 ```
 
+On a host where ha-deploy deploys the app (README, "Continuous deployment"), this service still belongs to the installer.
+It runs the code in `/opt/hometown/current` and restarts with the app on every deploy; re-run the installer when
+`requirements-mcp.txt` changes. A deploy that was rolled back leaves it stopped: start it with
+`rc-service hometown-mcp start`.
+
 ## 3. The connector in claude.ai
 
 In claude.ai, **Settings, Connectors, Add custom connector**: name it Hometown Table, URL
