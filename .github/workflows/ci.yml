@@ -99,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2   # the rehearsal installs the commit before this one first
+          fetch-depth: 0   # the rehearsal installs the commit before this one first, and the deployer cannot fetch from a shallow clone
       - run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
 
   ui:
