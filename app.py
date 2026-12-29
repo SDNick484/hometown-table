@@ -152,10 +152,16 @@ def robots():
 
 @app.get("/healthz")
 def healthz():
+    """Public, so nothing is added here lightly. `status` and `commit` are what ha-deploy's contract asks for; `commit`
+    is left out when the code has no valid COMMIT file (a development tree)."""
     found = health.problems(db())
+    body = {"ok": not found, "status": "degraded" if found else "ok"}
     if found:
-        return jsonify(ok=False, problems=found), 503
-    return jsonify(ok=True)
+        body["problems"] = found
+    commit = health.deployed_commit()
+    if commit:
+        body["commit"] = commit
+    return jsonify(body), 503 if found else 200
 
 
 # ---------------------------------------------------------------- the routes package

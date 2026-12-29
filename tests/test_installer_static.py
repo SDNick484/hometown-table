@@ -17,7 +17,7 @@ import settings
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEAD = os.path.join(ROOT, "installer", "setup-head.sh")
 BUILD = os.path.join(ROOT, "installer", "build.sh")
-INIT_APP = os.path.join(ROOT, "installer", "init-hometown")
+INIT_APP = os.path.join(ROOT, "deploy", "hometown.initd")
 INIT_MCP = os.path.join(ROOT, "installer", "init-hometown-mcp")
 BACKUP = os.path.join(ROOT, "ops", "hometown-backup")
 MCP_KEYS = ("HOMETOWN_MCP_WRITES", "MCP_HTTP_PORT", "MCP_HTTP_PATH", "MCP_PUBLIC_HOSTS", "CF_ACCESS_TEAM_DOMAIN",
@@ -68,7 +68,7 @@ def test_crons_are_installed_only_when_the_file_exists():
     head = read(HEAD)
     crons = re.search(r'^CRONS="([^"]+)"', head, re.M).group(1).split()
     assert crons == ["daily/hometown-backup", "daily/hometown-tidy", "daily/hometown-sync", "weekly/hometown-scan"]
-    assert re.search(r'if \[ -f "\$APP_DIR/ops/\$job" \]; then install -m 755 .*"/etc/periodic/\$c"', head)
+    assert re.search(r'if \[ -f "\$PAYLOAD/ops/\$job" \]; then install -m 755 .*"/etc/periodic/\$c"', head)
 
 
 def test_cron_jobs_that_run_manage_py_load_the_config_first():
@@ -184,12 +184,10 @@ def test_build_packs_the_app_and_the_init_scripts(tmp_path):
     assert all(n == "hometown" or n.startswith("hometown/") for n in names)
     rel = {n[len("hometown/"):] for n in names}
     for want in ("app.py", "manage.py", "settings.py", "routes/ping.py", "commands", "static/index.html",
-                 "ops/hometown-backup", "requirements-mcp.txt", "installer/init-hometown",
+                 "ops/hometown-backup", "requirements-mcp.txt", "deploy/hometown.initd",
                  "installer/init-hometown-mcp"):
         assert want in rel, want
     assert not [n for n in rel if n.startswith(("tests", ".git", ".env", "data", ".venv")) or "__pycache__" in n]
-    build = read(BUILD)
-    assert "routes" in build and "commands" in build and "static" in build and "ops" in build
 
 
 def test_dist_is_git_ignored():

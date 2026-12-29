@@ -17,14 +17,17 @@ case "${HOMETOWN_MCP_WRITES:-none}" in
 esac
 export HOMETOWN_URL HOMETOWN_READ_KEY HOMETOWN_API_KEY HOMETOWN_MCP_WRITES MCP_HTTP_PORT MCP_HTTP_PATH MCP_PUBLIC_HOSTS
 export CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD MCP_ALLOWED_EMAILS
+# ha-deploy deploys the app, not this service, but the code is the app's: the release /opt/hometown/current points at
+# under release mode, /opt/hometown after a plain install. `need hometown` below restarts it with the app.
+if [ -e /opt/hometown/current ]; then hometown_dir=/opt/hometown/current; else hometown_dir=/opt/hometown; fi
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=10
 respawn_period=600
 command="/opt/hometown-mcp/venv/bin/python"
-command_args="/opt/hometown/mcp_http.py"
+command_args="${hometown_dir}/mcp_http.py"
 command_user="hometown-mcp:hometown-mcp"
-directory="/opt/hometown"
+directory="${hometown_dir}"
 output_log="/var/log/hometown-mcp.log"
 error_log="/var/log/hometown-mcp.log"
 depend() { need net hometown; after firewall; }

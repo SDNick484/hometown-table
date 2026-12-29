@@ -16,8 +16,11 @@ set -a
 set +a
 DATA_DIR=${DATA_DIR:-/var/lib/hometown}
 export DATA_DIR
+# the release ha-deploy put in current, or /opt/hometown itself after a plain install
+APP=/opt/hometown
+if [ -e "$APP/current" ]; then APP=$APP/current; fi
 
-if out=$(su -s /bin/sh hometown -c 'cd /opt/hometown && exec python3 manage.py sync-visits' 2>&1); then
+if out=$(su -s /bin/sh hometown -c "cd $APP && exec python3 manage.py sync-visits" 2>&1); then
   log "$out"
 else
   log "FAILED: $out"

@@ -13,7 +13,7 @@ HOMETOWN_NO_SKIP=1 python -m pytest -q tests/ui tests/mcp   # needs Playwright +
 node --test tests/*.test.mjs
 for f in static/js/*.js; do node --check "$f"; done
 ruff check
-shellcheck -s sh installer/*.sh ops/*                    # nothing to check until Tasks 7 and 14 add files
+shellcheck -s sh installer/*.sh installer/init-* ops/* deploy/*.sh deploy/*.initd
 sh installer/build.sh && sh -n dist/setup-hometown.sh   # from Task 14 on
 python3 app.py                                           # dev server on 127.0.0.1:8782 (LAN_EDIT=1 to sign in)
 python3 manage.py --help                                 # host chores, one per commands/<name>.py
@@ -25,8 +25,9 @@ Without them those tests skip locally; CI's `ui` and `mcp` jobs set `HOMETOWN_NO
 failure. `tests/test_hygiene.py` walks `git ls-files`, so `git add` new files before running it.
 
 CI (`.github/workflows/ci.yml`) runs `pytest` (3.12 and 3.x), `alpine` (Alpine's `py3-*` packages), `lint`,
-`shellcheck` (and the installer build), `ui` and `mcp`. Every step uses globs; a glob with no files yet is a no-op that
-says so. No task needs to edit the workflow.
+`shellcheck` (and the installer build), `release` (`deploy/rehearse.sh`: a real ha-deploy adopt, deploy and rollback),
+`ui` and `mcp`. Every step uses globs; a glob with no files yet is a no-op that says so. No task needs to edit the
+workflow. The host's registry names the `release` check, so don't rename that job.
 
 ## Rules that must keep holding
 
@@ -74,7 +75,7 @@ db.py               V1 schema, SCHEMA_VERSION (PRAGMA user_version), connect(), 
 common.py           ApiError, UpstreamError, json_body, text, int_arg, fold, names_match, km_between, now, today,
                     month_key, town_for, http_json (the only outbound HTTP)
 access.py           Identity, identity(), require(), editor_required, who(), me_email(), me_person_id()
-health.py           problems(con) for /healthz
+health.py           problems(con) and deployed_commit() for /healthz
 manage.py           `python3 manage.py <command>`: runs commands/<name>.py
 routes/             one module per feature with `bp`; ping.py (GET/POST /api/ping)
 commands/           one module per host chore: NAME, HELP, add_arguments(p), run(args) -> int
@@ -86,7 +87,11 @@ tests/              conftest.py (fixtures and factories), test_<module>.py, test
                     test_slots.py (shared-file shape), frontend.test.mjs, plugins/ (per-task pytest plugins),
                     fixtures/<service>/ (hand-written JSON), ui/ (Playwright), mcp/ (Task 13)
 .github/workflows/  ci.yml
-deploy/             deploy.env.example (deploy.env is git-ignored)
+installer/          setup-head.sh + build.sh (the one-file installer), init-hometown-mcp
+ops/                the cron jobs the installer copies to /etc/periodic
+deploy/             app.toml (ha-deploy's manifest), build.sh (the one list of what ships, both install paths),
+                    hometown.initd (the app's init script, both install paths), rehearse.sh (CI's `release` job),
+                    deploy.env.example (deploy.env is git-ignored)
 ```
 
 ## How to add to it (Task 1 conventions)
@@ -386,8 +391,9 @@ they never import the app's modules (`mcp_server._fold` is a copy of `common.fol
 
 ### Task 14: Installer, services, backups and health checks
 `installer/build.sh` writes `dist/setup-hometown.sh` (git-ignored): `installer/setup-head.sh` plus a base64 tarball of
-every top-level `*.py`, `routes/`, `commands/`, `static/`, `ops/`, `requirements-mcp.txt` and the two init scripts, so
-a new module or ops job needs no edit. The head is plain `sh` (BusyBox): no bashisms, no GNU-only flags.
+what `deploy/build.sh` ships (every top-level `*.py`, `routes/`, `commands/`, `static/`, `requirements-mcp.txt`), `ops/`,
+the two init scripts and, from a clean checkout, `COMMIT`. A new module or ops job needs no edit; a new top-level folder
+goes in `deploy/build.sh` only. The head is plain `sh` (BusyBox): no bashisms, no GNU-only flags.
 - `setup-head.sh`: safe to re-run; `--uninstall` removes `/opt/hometown`, `/opt/hometown-mcp`, the services and the
   cron files but keeps `/var/lib/hometown`, `/etc/conf.d/hometown` and the backups. `/opt/hometown` is replaced each
   run. `add_setting` only adds a missing key and writes `KEY="value"` (quoted: the init script sources the file). A new
@@ -398,17 +404,25 @@ a new module or ops job needs no edit. The head is plain `sh` (BusyBox): no bash
   (`/opt/hometown-mcp/venv`, from `requirements-mcp.txt`) failing only skips `hometown-mcp`.
 - Cron files are installed only if present in the build (`[ -f ]`): `ops/hometown-backup` daily, `ops/hometown-tidy`
   daily (Task 7), `ops/hometown-scan` weekly (Task 9). They run as root from `/etc/periodic/`.
-- `installer/init-hometown` (gunicorn, 2 workers, no `--preload`, `${HOMETOWN_BIND:-0.0.0.0}:${HOMETOWN_PORT:-8782}`)
+- `deploy/hometown.initd` (gunicorn, 2 workers, no `--preload`, `${HOMETOWN_BIND:-0.0.0.0}:${HOMETOWN_PORT:-8782}`)
   and `installer/init-hometown-mcp` are OpenRC runscripts under `supervise-daemon`, and `export` every key their
   service reads. The MCP script unsets `HOMETOWN_API_KEY` unless `HOMETOWN_MCP_WRITES` is `log` or `all`, because at
   `none` the service refuses to start when it can see the write key. A new setting the app reads goes in the `export`
-  line of `init-hometown`.
+  line of `hometown.initd`.
 - `ops/hometown-backup`: `sqlite3 .backup` + `integrity_check`, gzip, to `$LOCAL_DIR/<date>/hometown.db.gz` (mode 0600),
   `KEEP_DAYS` pruning, optional copy to `$BACKUP_TARGET/db/<date>/`, log and `ct210-notify` as the other CT 210 jobs.
   It puts the WAL files back to the database's owner if running as root created them.
 - `HEALTH_CHECKS` in `/etc/conf.d/ct210-ops`: `add_health_check` (between the `add_health_check begin/end` markers;
   `tests/test_installer_static.py` runs it on sample files) appends inside the quoted value and keeps `.bak`. The app's
   line is added always; the MCP's only once the service answers, so an unconfigured MCP is not reported down.
+- Continuous deployment (ha-deploy's release mode, README): `/opt/hometown/current` -> `releases/<sha>`. Both init scripts
+  and the three `manage.py` cron jobs use `current` when it exists and `/opt/hometown` otherwise. `setup-head.sh` then
+  sets `RELEASE=1` and leaves the app, its init script and the running service alone.
+- Changes together (`tests/test_release_static.py`): an app package goes in the head's `apk add` and in `apk_packages` of
+  `deploy/app.toml`; a new top-level file or folder that no release needs goes in its `ignore_paths`. A manifest `[[cron]]`
+  job runs as `hometown`, which can't read `/etc/conf.d/hometown`, so jobs stay in `ops/`.
+- `/healthz` is `{ok, status, commit}` plus `problems` on a 503; `commit` is `health.deployed_commit()`, left out without a
+  valid `COMMIT`. It answers without a login: add nothing to it.
 
 ### Task 15: Visit sync
 `visit_sync.py` (route-free): `run(con) -> {source: {status, new, logged, duplicate, unmatched}}` (status `off`,

@@ -162,7 +162,8 @@ set -a; . /etc/conf.d/hometown; set +a
 su -s /bin/sh hometown -c 'cd /opt/hometown && python3 manage.py import-where-to-eat /tmp/export.json'
 ```
 
-The first line loads the app's settings (only root can read them), so the import writes to the app's own database.
+The first line loads the app's settings (only root can read them), so the import writes to the app's own database. On a
+host where ha-deploy deploys the app, the directory is `/opt/hometown/current`.
 
 Open places in the eight towns (by map pin, or by the town named in their area) land in the Inbox as new candidates.
 Closed places, places elsewhere, and places already here (same Where to Eat id, or the same name within 150 m) are
@@ -215,6 +216,53 @@ Logs: `/var/log/hometown.log`, `/var/log/hometown-mcp.log`, `/var/log/ct210-ops.
 database each night in `/var/backups/ct210/<date>/hometown.db.gz`, kept `KEEP_DAYS` days. To restore, stop the service,
 remove `hometown.db-wal` and `hometown.db-shm`, `gzip -dc hometown.db.gz > /var/lib/hometown/hometown.db`,
 `chown hometown:hometown` it, and start the service.
+
+### Continuous deployment
+
+The installer is how the app gets onto a host. After that, [ha-deploy](https://github.com/SDNick484/ha-deploy)'s
+release mode can deploy every green merge to `main` by itself, and put the previous release and the data back when a
+new one does not answer. What it needs is in this repo: `deploy/app.toml` (the manifest), `deploy/build.sh` (builds a
+release without root), `deploy/hometown.initd` (the init script, which the installer uses too), and a `/healthz` that
+names the running commit. A release is `/opt/hometown/releases/<commit>`, and `/opt/hometown/current` points at the
+running one. The host needs ha-deploy 0.7.2 or later (older ones remove the
+cron jobs the installer put there), and one line in `/etc/ha-deploy/projects.conf`:
+
+```
+hometown name="Hometown Table" mode=release repo=<owner>/hometown-table src=/srv/apps/hometown-table dest=/opt/hometown service=hometown user=hometown health=http://127.0.0.1:<port>/healthz checks="release"
+```
+
+`<port>` is the host's own: `HOMETOWN_PORT` in `/etc/conf.d/hometown`. To adopt an installed app, once:
+
+1. Merge, and wait for CI on `main` to be green.
+2. As `deploy`, clone the repo: `git clone https://github.com/<owner>/hometown-table /srv/apps/hometown-table`.
+3. Upgrade once with the installer, built from a clean clone of that same `main` (see above). The install then reports its
+   commit, and the cron jobs and `hometown-mcp` know to follow `/opt/hometown/current`.
+4. As root, `vim /etc/ha-deploy/projects.conf` and add the line above.
+5. Check it, `su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/hometown-table/deploy/app.toml --project hometown'`,
+   then `rc-service ha-deploy reload`.
+6. `su -s /bin/sh deploy -c 'ha-deploy adopt hometown'`, and watch each step. If the install reports no commit, add
+   `--sha <the commit now installed>`.
+7. Confirm that `wget -qO- http://127.0.0.1:<port>/healthz` shows the commit, that `rc-update show default` still lists
+   `hometown`, and that `rc-service hometown-mcp status` says started.
+8. Later, once it has run from `current` for a while, remove the old install's files beside `releases/` and `current`:
+   `find /opt/hometown -mindepth 1 -maxdepth 1 ! -name releases ! -name current -exec rm -rf {} +`. Not before step 3
+   has been done: an older installer's cron jobs and `hometown-mcp` still run those files.
+
+What stays with the installer, which on an adopted host leaves the app alone and only looks after these:
+
+- **`hometown-mcp`.** It has its own user, venv, and config. It runs `mcp_http.py` from the current release, and OpenRC
+  restarts it with the app on every deploy. A deploy does not touch its venv: re-run the installer when
+  `requirements-mcp.txt` changes. A rolled-back deploy leaves it stopped, and the 15-minute health check then reports
+  it: `rc-service hometown-mcp start`.
+- **The four cron jobs.** They start as root, because the backup's copies are root's and the other three read
+  `/etc/conf.d/hometown`. Re-run the installer when something in `ops/` changes.
+
+`deploy/rehearse.sh` runs all of this with the real deployer in a throwaway Alpine container; it is CI's `release` job.
+From a clone (not a `git worktree`) with your change committed:
+
+```
+docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
+```
 
 ## Synced visits
 Once a day the app pulls the restaurant visits recorded in Dinner Log (a restaurant dinner) and Where to Eat (**We

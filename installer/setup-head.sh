@@ -2,6 +2,9 @@
 # Hometown Table installer for Alpine Linux (OpenRC), next to the other apps on CT 210. Build with installer/build.sh.
 # Re-runnable: replaces /opt/hometown each time, never touches existing data or settings, and only *adds* missing
 # settings to the config file.
+# On a host where ha-deploy's release mode deploys the app (/opt/hometown/current exists) it leaves the app, its init
+# script, and the running service alone, and only looks after its own parts: missing settings, the cron jobs, and the
+# hometown-mcp service.
 #
 #   sh setup-hometown.sh               install / upgrade
 #   sh setup-hometown.sh --uninstall   remove app, services and cron jobs (keeps data, config and backups)
@@ -26,11 +29,17 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm -f "/etc/init.d/$s"
   done
   for c in $CRONS; do rm -f "/etc/periodic/$c"; done
+  [ -L "$APP_DIR/current" ] && echo "The app was deployed by ha-deploy: remove its line from /etc/ha-deploy/projects.conf too."
   rm -rf "$APP_DIR" "$MCP_DIR"
   echo "Removed app, services and cron jobs. Data kept in $DATA_DIR, config in $CONF, backups in /var/backups/ct210."
   echo "The Hometown lines in HEALTH_CHECKS ($OPS_CONF) are left for you to remove."
   exit 0
 fi
+
+# RELEASE=1: the code is /opt/hometown/releases/<sha>, and current points at the running one. All of it is ha-deploy's.
+RELEASE=0
+CODE_DIR=$APP_DIR   # where the running code is
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; CODE_DIR=$APP_DIR/current; fi
 
 # an existing install keeps its ports
 conf_val() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n1 | tr -d "\"'"; }
@@ -42,8 +51,12 @@ echo "==> Installing packages"
 apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography sqlite tzdata py3-virtualenv >/dev/null
 
 [ -x /etc/init.d/hometown-mcp ] && rc-service hometown-mcp stop >/dev/null 2>&1 || true
-[ -x /etc/init.d/hometown ] && rc-service hometown stop >/dev/null 2>&1 || true
-for p in "$PORT" "$MCP_PORT"; do
+PORTS=$MCP_PORT
+if [ "$RELEASE" = 0 ]; then
+  [ -x /etc/init.d/hometown ] && rc-service hometown stop >/dev/null 2>&1 || true
+  PORTS="$PORT $MCP_PORT"
+fi
+for p in $PORTS; do
   if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$p\$"; then
     echo "Port $p is already in use by something else. Free it, or change HOMETOWN_PORT / MCP_HTTP_PORT in $CONF and re-run."
     exit 1
@@ -63,13 +76,20 @@ grep -q "^$MCP_USER:" /etc/group || addgroup -S "$MCP_USER"
 id "$MCP_USER" >/dev/null 2>&1 || adduser -S -D -H -h /nonexistent -s /sbin/nologin -G "$MCP_USER" "$MCP_USER"
 mkdir -p "$APP_DIR" "$DATA_DIR" /var/backups/ct210
 
-echo "==> Unpacking app"
 TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
 sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
-rm -rf "$APP_DIR.new" && mv "$TMP/hometown" "$APP_DIR.new"
-rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
-mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
-chown -R root:root "$APP_DIR"
+if [ "$RELEASE" = 1 ]; then
+  echo "==> $APP_DIR/current exists: ha-deploy deploys the app, so $APP_DIR is left as it is"
+  PAYLOAD="$TMP/hometown"   # only the cron jobs and the MCP's init script are installed from it
+else
+  echo "==> Unpacking app"
+  rm -rf "$APP_DIR.new" && mv "$TMP/hometown" "$APP_DIR.new"
+  rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+  mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old"
+  chown -R root:root "$APP_DIR"
+  PAYLOAD=$APP_DIR
+fi
 chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
@@ -156,15 +176,16 @@ EOF
 add_health_check "Hometown Table|http://127.0.0.1:$PORT/healthz|hometown" hometown
 
 # ---------------------------------------------------------------- services
-install -m 755 "$APP_DIR/installer/init-hometown" /etc/init.d/hometown
-install -m 755 "$APP_DIR/installer/init-hometown-mcp" /etc/init.d/hometown-mcp
+[ "$RELEASE" = 1 ] || install -m 755 "$PAYLOAD/deploy/hometown.initd" /etc/init.d/hometown
+# hometown-mcp is always this installer's (deploy/app.toml says why); it runs mcp_http.py from the same code as the app.
+install -m 755 "$PAYLOAD/installer/init-hometown-mcp" /etc/init.d/hometown-mcp
 
 # The MCP stack is not packaged for Alpine, so this one service gets a pip venv. A pip or network failure only skips
 # hometown-mcp; the app still installs and starts.
 echo "==> Installing the MCP venv"
 mkdir -p "$MCP_DIR"
 { [ -x "$MCP_VENV/bin/python" ] && "$MCP_VENV/bin/python" -c pass 2>/dev/null; } || { rm -rf "$MCP_VENV"; python3 -m virtualenv -q "$MCP_VENV"; }
-if "$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$APP_DIR/requirements-mcp.txt"; then
+if "$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$CODE_DIR/requirements-mcp.txt"; then
   MCP_OK=1
 else
   MCP_OK=0
@@ -177,25 +198,29 @@ mkdir -p /etc/periodic/daily /etc/periodic/weekly
 for c in $CRONS; do
   job=${c#*/}
   # each job is installed only if its file is in this build (the tidy and scan jobs arrive with later tasks)
-  if [ -f "$APP_DIR/ops/$job" ]; then install -m 755 "$APP_DIR/ops/$job" "/etc/periodic/$c"; else rm -f "/etc/periodic/$c"; fi
+  if [ -f "$PAYLOAD/ops/$job" ]; then install -m 755 "$PAYLOAD/ops/$job" "/etc/periodic/$c"; else rm -f "/etc/periodic/$c"; fi
 done
 rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond start >/dev/null 2>&1 || true
 
 echo "==> Starting service"
 rc-update add hometown default >/dev/null 2>&1 || true
-rc-service hometown start
+if [ "$RELEASE" = 1 ]; then
+  echo "    Not restarting hometown: it keeps running the release in $APP_DIR/current"
+else
+  rc-service hometown start
+fi
 i=0
 until wget -qO- "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i+1)); [ $i -gt 25 ] && { echo "Service didn't come up; see /var/log/hometown.log"; tail -n 20 /var/log/hometown.log; exit 1; }
   sleep 1
 done
 
-echo "==> Taking a first backup"
-[ -f /etc/periodic/daily/hometown-backup ] && { /etc/periodic/daily/hometown-backup || echo "    (backup reported a problem; see /var/log/ct210-ops.log)"; }
+# under release mode nothing was upgraded, and ha-deploy takes its own snapshots
+[ "$RELEASE" = 0 ] && [ -f /etc/periodic/daily/hometown-backup ] && { echo "==> Taking a first backup"; /etc/periodic/daily/hometown-backup || echo "    (backup reported a problem; see /var/log/ct210-ops.log)"; }
 
 MCP_STATE=off
-if [ "$MCP_OK" = 1 ] && [ -f "$APP_DIR/mcp_http.py" ] && [ -n "$(conf_val CF_ACCESS_AUD)" ] && [ -n "$(conf_val MCP_PUBLIC_HOSTS)" ]; then
+if [ "$MCP_OK" = 1 ] && [ -f "$CODE_DIR/mcp_http.py" ] && [ -n "$(conf_val CF_ACCESS_AUD)" ] && [ -n "$(conf_val MCP_PUBLIC_HOSTS)" ]; then
   echo "==> Starting hometown-mcp"
   rc-service hometown-mcp start || true
   MCP_STATE=failed
@@ -214,6 +239,7 @@ if [ "$MCP_STATE" = up ]; then
 fi
 
 echo
+[ "$RELEASE" = 1 ] && echo "The app is deployed by ha-deploy ($APP_DIR/current): this run only added missing settings, the cron jobs, and hometown-mcp."
 echo "Hometown Table is running:  http://$IP:$PORT/"
 echo "Health: $(wget -qO- "http://127.0.0.1:$PORT/healthz" | tr -d '\n')"
 [ -n "${ADDED:-}" ] && echo "Settings added to $CONF:${ADDED} (the two bearer keys were generated and are not shown)"
@@ -233,7 +259,7 @@ case "$MCP_STATE" in
   *)
     echo "Hometown MCP was NOT started:"
     [ "$MCP_OK" = 1 ] || echo "  - The MCP venv could not be built (see the warning above); re-run when PyPI is reachable"
-    [ -f "$APP_DIR/mcp_http.py" ] || echo "  - This build has no mcp_http.py yet"
+    [ -f "$CODE_DIR/mcp_http.py" ] || echo "  - This build has no mcp_http.py yet"
     for k in MCP_PUBLIC_HOSTS CF_ACCESS_AUD; do
       [ -n "$(conf_val $k)" ] || echo "  - Set $k in $CONF"
     done
