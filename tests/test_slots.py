@@ -24,8 +24,8 @@ def section(text, heading, next_heading=None):
     return text[start:end]
 
 
-def test_claude_md_status_has_one_item_per_task_with_blank_lines_between():
-    status = section(read("CLAUDE.md"), "## Status", "## Modules")
+def test_modules_doc_status_has_one_item_per_task_with_blank_lines_between():
+    status = section(read("docs/modules.md"), "## Status", "## Modules")
     items = re.findall(r"^- Task (\d+) \(([^)]+)\): (planned|done)$", status, re.M)
     assert [int(n) for n, _, _ in items] == list(TASKS)
     assert items[0][2] == "done"
@@ -34,8 +34,8 @@ def test_claude_md_status_has_one_item_per_task_with_blank_lines_between():
     assert all(b - a >= 2 for a, b in zip(item_lines, item_lines[1:])), "a blank line between items"
 
 
-def test_claude_md_modules_has_a_heading_per_later_task():
-    text = read("CLAUDE.md")
+def test_modules_doc_has_a_heading_per_later_task():
+    text = read("docs/modules.md")
     modules = section(text, "## Modules")
     headings = re.findall(r"^### Task (\d+): .+$", modules, re.M)
     assert [int(n) for n in headings] == list(range(2, 16))
